@@ -25,6 +25,7 @@ struct Image {
 };
 static Image active;
 static unsigned bank, generation;
+static bool hotReload=false;
 static std::atomic_uint devices,runtimes;
 static std::atomic_bool requested;
 static char status[256]="No implementation loaded.";
@@ -54,13 +55,16 @@ static bool activate(effect_runtime *r) try {
     std::wstring dir(name,n);dir.resize(dir.find_last_of(L"\\/")+1);
     const auto source=dir+L"Mugishade.impl.dll";
     struct Candidate : Image { ~Candidate(){close();} } next;
-    if(!cache())return false;
-    auto path=prefix+(bank?L"-A.dll":L"-B.dll");
-    // Remove a stale inactive bank, never overwrite a link or a loaded DLL.
-    if(!DeleteFileW(path.c_str()) && GetLastError()!=ERROR_FILE_NOT_FOUND)return fail("clear inactive reload bank",GetLastError());
-    if(!CopyFileW(source.c_str(),path.c_str(),TRUE))return fail("copy Mugishade.impl.dll to cache",GetLastError());
-    next.path.swap(path);
-    next.handle=LoadLibraryExW(next.path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(hotReload){
+        if(!cache())return false;
+        auto path=prefix+(bank?L"-A.dll":L"-B.dll");
+        // Remove a stale inactive bank, never overwrite a link or a loaded DLL.
+        if(!DeleteFileW(path.c_str()) && GetLastError()!=ERROR_FILE_NOT_FOUND)return fail("clear inactive reload bank",GetLastError());
+        if(!CopyFileW(source.c_str(),path.c_str(),TRUE))return fail("copy Mugishade.impl.dll to cache",GetLastError());
+        next.path.swap(path);
+    }
+    // Only owned cache paths go in Image::path: close() must never delete the installed DLL.
+    next.handle=LoadLibraryExW(hotReload?next.path.c_str():source.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!next.handle)return fail("load implementation",GetLastError());
     auto open=reinterpret_cast<MugiOpen>(GetProcAddress(next.handle,"MugiOpenV1"));
     if(!open || !open(MUGI_CONTRACT,1-bank,resident,host,&next.api))return fail("incompatible implementation / shader records");
@@ -110,7 +114,8 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE mod,HMODULE rs){
     // registered entry pointing at an unloaded add-on).
     auto gui=reinterpret_cast<const imgui_function_table *(*)(uint32_t)>(GetProcAddress(rs,"ReShadeGetImGuiFunctionTable"));
     if(!gui || !gui(IMGUI_VERSION_NUM) || !register_addon(mod,rs))return false;
-    resident=mod;host=rs;readTraceOption();activate(nullptr);
+    wchar_t opt[2]{};hotReload=GetEnvironmentVariableW(L"MUGISHADE_HOT_RELOAD",opt,2)==1 && opt[0]==L'1';
+    resident=mod;host=rs;readTraceOption();if(!activate(nullptr) && !hotReload){unregister_addon(mod,rs);return false;}
     register_event<addon_event::init_device>(deviceInit);register_event<addon_event::destroy_device>(deviceDestroy);
     register_event<addon_event::init_effect_runtime>(runtimeInit);register_event<addon_event::destroy_effect_runtime>(runtimeDestroy);
     register_event<addon_event::init_pipeline>([](device *d,pipeline_layout l,uint32_t n,const pipeline_subobject *s,pipeline p){Read read;pipeline_init(d,l,n,s,p);
@@ -118,7 +123,9 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE mod,HMODULE rs){
 #define EVENT(e,fn) if constexpr(addon_event::e!=addon_event::reshade_present)register_event<addon_event::e>(&Forward<&MugiModule::e,decltype(MugiModule::e)>::run);
 #include "module_events.inc"
 #undef EVENT
-    register_event<addon_event::reshade_present>(frame);register_overlay(nullptr,panel);return true;
+    if(hotReload){register_event<addon_event::reshade_present>(frame);register_overlay(nullptr,panel);}
+    else register_event<addon_event::reshade_present>(&Forward<&MugiModule::reshade_present,decltype(MugiModule::reshade_present)>::run);
+    return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE mod,HMODULE rs){
     unregister_addon(mod,rs);AcquireSRWLockExclusive(&gate);active.close();if(lease!=INVALID_HANDLE_VALUE){CloseHandle(lease);lease=INVALID_HANDLE_VALUE;}ReleaseSRWLockExclusive(&gate);
