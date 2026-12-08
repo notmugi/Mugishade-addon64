@@ -6,5 +6,5 @@ struct FrameRoute {
     bool canArm() const {return !aoTried && !hudSeen && !noHUD;}
     bool claimAO(){if(!canArm())return false;aoTried=true;return true;}
     bool firstHUD(){if(hudSeen||noHUD)return false;hudSeen=true;return true;}
-    bool claimNoHUD(){if(hudSeen||noHUD||secondary)return false;noHUD=true;return true;}
+    bool claimNoHUD(bool confirmedHidden=false){if(hudSeen||noHUD||(secondary&&!confirmedHidden))return false;noHUD=true;return true;}
 };

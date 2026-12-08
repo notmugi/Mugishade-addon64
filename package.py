@@ -20,7 +20,7 @@ for path, exports in ((loader, {'AddonInit', 'AddonUninit', 'DESCRIPTION', 'NAME
         print(path.name, 'AMD64 DLL;', ', '.join(sorted(symbols)))
 
 with ZipFile(work / 'Mugishade-addon64.zip', 'w') as z:
-    for path in [loader, impl, Path('README.md'), *sorted(Path('notices').glob('*.txt'))]:
+    for path in [loader, impl, Path('README.md'), Path('reshade_shaders/Shaders/MugiGroundMist.fx'), *sorted(Path('notices').glob('*.txt'))]:
         info = ZipInfo(path.name if path.parent == work else path.as_posix())
         info.create_system = 3
         info.external_attr = 0o100644 << 16

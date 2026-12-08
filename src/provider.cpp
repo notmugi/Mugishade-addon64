@@ -1,6 +1,4 @@
 // D3D11 ReShade add-on. No renderer, shader replacement or game-memory hooks.
-#define ImTextureID ImU64
-#include <imgui.h>
 #include <reshade.hpp>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -63,7 +61,7 @@ struct __declspec(uuid("492c7d67-421f-46bf-9e58-75d66babef09")) Device {
 struct __declspec(uuid("f83656b3-4f83-4fbd-a16a-e934bb2974b2")) Runtime {
     ComPtr<ID3D11RenderTargetView> hudSRGB; uint64_t hudResource=0;
     LightwardenInputs lw;
-    effect_technique refl{},mist{}; effect_uniform_variable mistParams{},mistReset{}; float mistValues[4]={.45f,1.2f,.65f,2.4f}; uint64_t lastMist=0;bool panel=false;
+    effect_technique refl{},mist{}; effect_uniform_variable mistReset{}; uint64_t lastMist=0;
     std::vector<effect_uniform_variable> uniforms;
     std::array<ComPtr<ID3D11ShaderResourceView>,5> published;
     std::vector<effect_uniform_variable> aoUniforms;
@@ -93,13 +91,11 @@ static void device_destroy(device *d) { if(d->get_api()==device_api::d3d11) dest
 static void runtime_init(effect_runtime *r) {
     if(auto s=state<Device>(r->get_device())) {
         auto rt=create<Runtime>(r); rt->owns=!GetModuleHandleW(L"ReshadeEffectShaderToggler.addon64") && !GetModuleHandleW(L"Lightwarden.addon64"); std::lock_guard guard(s->lock);
-        s->runtime=r; s->immediate=r->get_command_queue()->get_immediate_command_list(); ++s->runtimes; s->reset();
+        s->runtime=r; s->immediate=r->get_command_queue()->get_immediate_command_list(); ++s->runtimes; s->reset(); if(stageTrace)s->waterTrace.frames=6;
     }
 }
-#include "mist_panel.hpp"
 static void runtime_destroy(effect_runtime *r) {
     if(auto rt=state<Runtime>(r)) {
-        if(rt->panel)mistOverlay(false);
         rt->lw.release(r);
         for(int i=0;i<std::size(aoNames);++i) if(rt->aoPublished[i]) r->update_texture_bindings(aoNames[i],{},{});
         for(int i=0;i<5;++i) if(rt->published[i]) r->update_texture_bindings(names[i],{},{});
@@ -120,7 +116,7 @@ static void reload(effect_runtime *r) {
         rt->lastFailure=0;rt->failureLines=0;rt->catalog.clear();rt->candidates.clear();rt->strictAO.clear();rt->lastEarly.clear();rt->lastSkipped.clear();rt->earlyProbes.clear();
         rt->refl=r->find_technique("MugiSceneryReflections.fx","Mugi_Scenery_Reflections");
         rt->mist=r->find_technique("MugiGroundMist.fx","Mugi_Ground_Mist");
-        rt->mistParams=r->find_uniform_variable("MugiGroundMist.fx","MugiMistParams");rt->mistReset=r->find_uniform_variable("MugiGroundMist.fx","MugiMistReset");rt->lastMist=0;
+        rt->mistReset=r->find_uniform_variable("MugiGroundMist.fx","MugiMistReset");rt->lastMist=0;
         FamilySources sources;
         if(rt->owns)r->enumerate_techniques(nullptr,[&](effect_runtime *,effect_technique t){char file[260]{},name[192]{};r->get_technique_effect_name(t,file);r->get_technique_name(t,name);
             family::Phase phase=family::post;int timeout=0;bool shot=true,hidden=false;
@@ -133,7 +129,7 @@ static void reload(effect_runtime *r) {
             else if(rt->refl.handle==t.handle){auto probe=r->find_texture_variable(file,"MugiReflDepth");strict=true;phase=family::blocked;
                 if(probe.handle&&!engineOnly){phase=family::atmosphere;rt->earlyProbes.emplace(t.handle,probe);}}
             else if(rt->mist.handle==t.handle){auto probe=r->find_texture_variable(file,"MugiMistDepth");strict=true;phase=family::blocked;
-                if(probe.handle && rt->mistParams.handle && rt->mistReset.handle && !engineOnly){phase=family::atmosphere;rt->earlyProbes.emplace(t.handle,probe);}}
+                if(probe.handle && rt->mistReset.handle && !engineOnly){phase=family::atmosphere;rt->earlyProbes.emplace(t.handle,probe);}}
             else if(!hidden&&!engineOnly){
                 auto k=family::kind(family::words(name)+family::words(label));auto fk=family::kind(family::words(file));
                 if(k==family::unknown&&(family::aoText(name)||family::aoText(label)))k=family::geometry;
@@ -243,7 +239,7 @@ static void finishFamily(command_list *cmd){
             ID3D11ShaderResourceView *views[]={s->reflMaterial[0].view.Get(),s->reflMaterial[1].view.Get(),s->reflMaterial[2].view.Get(),s->reflCamera.cameraRows(),s->familyTarget.before.view.Get(),s->familyTarget.current.view.Get()};
             for(size_t i=0;i<std::size(views);++i)r->update_texture_bindings(reflectionNames[i],{(uint64_t)views[i]},{});}
         if(id==rt->mist.handle){rt->lw.publish(r,cmd);if(!rt->lw.mistAllowed){rt->lastMist=0;continue;}auto now=GetTickCount64();int reset=(!rt->lastMist || now-rt->lastMist>250);
-            r->set_uniform_value_int(rt->mistReset,&reset,1);r->set_uniform_value_float(rt->mistParams,rt->mistValues,4);
+            r->set_uniform_value_int(rt->mistReset,&reset,1);
             r->update_texture_bindings("MUGI_MIST_CAMERA",{(uint64_t)s->ao.matrices.cameraRows()},{});r->update_texture_bindings("MUGI_MIST_NORMAL",{(uint64_t)s->ao.color[0].view.Get()},{});r->update_texture_bindings("MUGI_MIST_PRE",{(uint64_t)s->familyTarget.before.view.Get()},{});r->update_texture_bindings("MUGI_MIST_NOW",{(uint64_t)s->familyTarget.current.view.Get()},{});}
         dispatchProbe=rt->earlyProbes.at(id);expectedFamily=id;familyRendered=false;r->render_technique({id},cmd,{reinterpret_cast<uint64_t>(s->familyTarget.rt.Get())},{reinterpret_cast<uint64_t>(s->familyTarget.srgb.Get())});
         if(reflect){for(auto name:reflectionNames)r->update_texture_bindings(name,{},{});if(!familyRendered)continue;}
@@ -588,13 +584,20 @@ static void finishStack(effect_runtime *r,command_list *,resource_view,resource_
 }
 // Lightwarden distinguishes no UI from an unsupported first UI target. Only
 // the former may finish ordinary post at present. Never finish AO here.
+// Only our same-process sender sets Mirror+16 to the PID when Dalamud reports UI hidden.
+// Sample at presentation, independently of which effects subscribed to atmosphere inputs.
+static bool confirmedHidden(Runtime *rt){
+    using namespace lw_bridge;const auto now=GetTickCount64();auto page=rt->lw.mugi[Atmos].open(Atmos,now,true);
+    if(!page.words)return false;Progress unused{};bool hidden=false;
+    return sample(page,Mirror,now,unused,[&]{return page.u(3136);},[&]{hidden=page.u(3152)==GetCurrentProcessId() && now-page.tick(3144)<=100;}) && hidden;
+}
 static void beforePresent(command_queue *q,swapchain *chain,const rect *,const rect *,uint32_t,const rect *){
     auto s=state<Device>(q->get_device());if(!s || !chain)return;
     std::unique_lock lock(s->lock);auto r=s->runtime;
     if(!r || r->get_native()!=chain->get_native() || !state<Runtime>(r)->owns)return;
     auto rt=state<Runtime>(r);auto c=q->get_immediate_command_list();s->familyFrame.target.Reset();s->actorBatch.Reset();s->opaque.Reset();
     if(s->route.secondary && !s->route.hudSeen)s->uiState=7;
-    if(s->runtimes==1 && c==s->immediate && s->route.claimNoHUD()){
+    if(s->runtimes==1 && c==s->immediate && s->route.claimNoHUD(s->route.secondary && !s->route.hudSeen && !s->route.noHUD && confirmedHidden(rt))){
         auto image=reinterpret_cast<ID3D11Resource *>(r->get_current_back_buffer().handle);ComPtr<ID3D11Texture2D> tex;
         if(image && SUCCEEDED(image->QueryInterface(IID_PPV_ARGS(&tex)))){D3D11_TEXTURE2D_DESC d;tex->GetDesc(&d);UINT w,h;r->get_screenshot_width_and_height(&w,&h);
             ComPtr<ID3D11Device> dev;tex->GetDevice(&dev);ComPtr<ID3D11RenderTargetView> target,srgb;
@@ -606,7 +609,7 @@ static void beforePresent(command_queue *q,swapchain *chain,const rect *,const r
 static void end_frame(effect_runtime *r) {
     if(auto s=state<Device>(r->get_device())) {
         std::lock_guard guard(s->lock); auto rt=state<Runtime>(r);
-        if(rt){rt->lw.pending=true;if(!rt->panel && overlayAdd){rt->panel=mistOverlay(true);if(rt->panel)readMistSettings(r,rt);}}
+        if(rt)rt->lw.pending=true;
         if(rt && rt->owns){
             if(s->familyWanted && rt->lastFamily!=rt->familyResult){const char *lines[]={"family route: missing joined composite/depth or lighting inputs; geometry effects skipped","family route: permutation pending or chain incomplete; RGB not committed","family route: complete opaque RGB chain committed before next draw","family route: world captured; no matching opaque actors before HUD/present","family route: actor batch open; no safe closing draw","family route: scene snapshot or private render target failed"};log::message(log::level::info,lines[rt->familyResult]);}
             rt->lastFamily=s->familyWanted?rt->familyResult:-1;planFamily(r,rt);s->familyWanted=!rt->plan.early.empty();
@@ -635,7 +638,7 @@ extern "C" __declspec(dllexport) bool MugiOpenV1(const char *contract, unsigned 
     HMODULE resident, HMODULE host, MugiModule *out) {
     if (strcmp(contract,MUGI_CONTRACT) || slot>1) return false;
     bank=slot; internal::get_current_module_handle(resident); internal::get_reshade_module_handle(host);
-    initMistPanel(resident,host);readTraceOption();
+    readTraceOption();
     *out={MUGI_BUILD,prepare,device_init,device_destroy,runtime_init,runtime_destroy,
 #define EVENT(e,fn) fn,
 #include "module_events.inc"
