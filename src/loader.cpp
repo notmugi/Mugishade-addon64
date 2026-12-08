@@ -24,7 +24,7 @@ struct Image {
     void close(){api={}; if(handle){FreeLibrary(handle); handle=nullptr;} if(!path.empty()){DeleteFileW(path.c_str());path.clear();}}
 };
 static Image active;
-static unsigned bank, serial, generation;
+static unsigned bank, generation;
 static std::atomic_uint devices,runtimes;
 static std::atomic_bool requested;
 static char status[256]="No implementation loaded.";
@@ -32,18 +32,34 @@ static bool fail(const char *why,DWORD code=0){
     snprintf(status,sizeof status,"Reload failed: %s (%lu). %s",why,code,active.handle?"Previous build still active.":"No active build.");
     log::message(log::level::warning,status); return false;
 }
+// Keep two reusable banks outside the install directory. A kernel-held lease
+// prevents simultaneous clients from touching each other's banks, even after PID reuse.
+static HANDLE lease=INVALID_HANDLE_VALUE;
+static std::wstring prefix;
+static bool cache(){
+    if(lease!=INVALID_HANDLE_VALUE)return true;
+    wchar_t root[32768];DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",root,DWORD(std::size(root)));
+    if(!n || n>=std::size(root) || !(root[0] && (root[1]==L':' && (root[2]==L'\\' || root[2]==L'/') || root[0]==L'\\' && root[1]==L'\\')))return fail("invalid LOCALAPPDATA");
+    std::wstring dir=std::wstring(root,n)+L"\\Mugishade-ShaderCache";
+    if(!CreateDirectoryW(dir.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS)return fail("create reload cache",GetLastError());
+    for(unsigned i=0;i<32;++i){auto base=dir+L"\\Mugishade-"+std::to_wstring(i);auto lock=base+L".lock";
+        lease=CreateFileW(lock.c_str(),GENERIC_READ|GENERIC_WRITE|DELETE,0,nullptr,OPEN_ALWAYS,FILE_FLAG_DELETE_ON_CLOSE,nullptr);
+        if(lease!=INVALID_HANDLE_VALUE){prefix.swap(base);return true;}
+        auto err=GetLastError();if(err!=ERROR_SHARING_VIOLATION && err!=ERROR_ACCESS_DENIED)return fail("lock reload cache",err);
+    }return fail("no writable reload cache slot");
+}
 static bool activate(effect_runtime *r) try {
     wchar_t name[32768];DWORD n=GetModuleFileNameW(resident,name,DWORD(std::size(name)));
     if(!n || n>=std::size(name))return fail("cannot locate loader",GetLastError());
     std::wstring dir(name,n);dir.resize(dir.find_last_of(L"\\/")+1);
     const auto source=dir+L"Mugishade.impl.dll";
     struct Candidate : Image { ~Candidate(){close();} } next;
-    for(;;){
-        wchar_t leaf[80];swprintf_s(leaf,L"Mugishade.live-%lu-%u.dll",GetCurrentProcessId(),++serial);
-        auto path=dir+leaf;
-        if(CopyFileW(source.c_str(),path.c_str(),TRUE)){next.path.swap(path);break;}
-        DWORD err=GetLastError(); if(err!=ERROR_FILE_EXISTS && err!=ERROR_ALREADY_EXISTS)return fail("copy Mugishade.impl.dll",err);
-    }
+    if(!cache())return false;
+    auto path=prefix+(bank?L"-A.dll":L"-B.dll");
+    // Remove a stale inactive bank, never overwrite a link or a loaded DLL.
+    if(!DeleteFileW(path.c_str()) && GetLastError()!=ERROR_FILE_NOT_FOUND)return fail("clear inactive reload bank",GetLastError());
+    if(!CopyFileW(source.c_str(),path.c_str(),TRUE))return fail("copy Mugishade.impl.dll to cache",GetLastError());
+    next.path.swap(path);
     next.handle=LoadLibraryExW(next.path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!next.handle)return fail("load implementation",GetLastError());
     auto open=reinterpret_cast<MugiOpen>(GetProcAddress(next.handle,"MugiOpenV1"));
@@ -105,5 +121,5 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE mod,HMODULE rs){
     register_event<addon_event::reshade_present>(frame);register_overlay(nullptr,panel);return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE mod,HMODULE rs){
-    unregister_addon(mod,rs);AcquireSRWLockExclusive(&gate);active.close();ReleaseSRWLockExclusive(&gate);
+    unregister_addon(mod,rs);AcquireSRWLockExclusive(&gate);active.close();if(lease!=INVALID_HANDLE_VALUE){CloseHandle(lease);lease=INVALID_HANDLE_VALUE;}ReleaseSRWLockExclusive(&gate);
 }
