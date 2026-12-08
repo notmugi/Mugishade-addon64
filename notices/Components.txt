@@ -1,0 +1,16 @@
+ReShade 6.7.3 (crosire/reshade, 4a50d1eddace85734871d91792ff214f13f66c01)
+- ReShadeFX front end: Copyright (C) 2014 Patrick Mours.
+- ReShade API and add-on headers: Copyright (C) 2021 Patrick Mours.
+- ReShade overlay header also: Copyright (C) 2014-2026 Omar Cornut.
+  The headers offer BSD-3-Clause OR MIT; this distribution uses BSD-3-Clause.
+  See ReShade.txt for the BSD terms for both the headers and ReShadeFX code.
+
+Dear ImGui (ocornut/imgui, 3912b3d9a9c1b3f17431aebafd86d2f40ee6e59c)
+- imgui.h / imconfig.h; Copyright (c) 2014-2025 Omar Cornut. See Dear-ImGui.txt.
+
+Toolchain code in the compiled binaries
+- Microsoft C++ Standard Library: Copyright (c) Microsoft Corporation.
+  Apache-2.0 WITH LLVM-exception; see Apache-LLVM.txt. Ryu notices: Ryu.txt.
+- Microsoft Visual C++ runtime: Copyright (c) Microsoft Corporation. Runtime
+  code is linked statically. Microsoft build tools and Windows SDK files are
+  not included; use those under your own Microsoft license.
