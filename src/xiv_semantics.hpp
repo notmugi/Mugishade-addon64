@@ -5,7 +5,7 @@
 #include <cstring>
 // Reflection once at creation, never per draw. Slots are results, not identifiers.
 namespace xiv {
-enum Role:unsigned { unknown, prefilter, mainAO, denoise, temporal, lighting, composite, materialLighting };
+enum Role:unsigned { unknown, prefilter, mainAO, denoise, temporal, lighting, composite, materialLighting, directionalShadow };
 struct __declspec(uuid("e72b8713-c5a4-475c-a451-b224c4e87391")) Signature {
     Role role=unknown; unsigned input=0,out=0,occ=0,normal=0,camera=0,view=0,inverse=0,edge=0,diffuse=0,specular=0;
 };
@@ -25,6 +25,12 @@ inline Signature identify(const void *code,size_t bytes,bool cs){
         else if(t("g_PrefilterDepth.T",&s.input) && t("g_srcHilbertLUT.T") && t("g_srcNormalmap.T",&s.normal) && u("tTexture15",&s.out) && u("tTexture16",&s.edge) && bind("g_CameraParameter",D3D_SIT_CBUFFER,&s.camera))s.role=mainAO;
         else if(t("g_SamplerDepth.T",&s.input) && u("tTexture10",&s.out) && u("tTexture11") && u("tTexture12") && u("tTexture13") && u("tTexture14"))s.role=prefilter;
         return s;
+    }
+    // Slots come from reflection. Validate the retail directionalshadow parameter ABI
+    // before exposing its view-space projection to the mist pass.
+    if(t("g_SamplerShadow.T",&s.out) && t("g_SamplerDepth.T",&s.input) && bind("g_DirectionalShadowParameter",D3D_SIT_CBUFFER,&s.normal) && bind("g_CameraParameter",D3D_SIT_CBUFFER,&s.camera)){
+        auto member=[&](const char* cb,const char* field,UINT offset,UINT rows){auto var=r->GetConstantBufferByName(cb)->GetVariableByName(cb);D3D11_SHADER_VARIABLE_DESC v{};D3D11_SHADER_TYPE_DESC m{};return SUCCEEDED(var->GetDesc(&v)) && SUCCEEDED(var->GetType()->GetMemberTypeByName(field)->GetDesc(&m)) && v.StartOffset+m.Offset==offset && m.Type==D3D_SVT_FLOAT && m.Class==(rows>1?D3D_SVC_MATRIX_ROWS:D3D_SVC_VECTOR) && m.Rows==rows && m.Columns==4;};
+        D3D11_SHADER_INPUT_BIND_DESC sm{};if(SUCCEEDED(r->GetResourceBindingDescByName("g_SamplerShadow.S",&sm)) && sm.Type==D3D_SIT_SAMPLER && member("g_DirectionalShadowParameter","m_ShadowProjectionMatrix",0,4) && member("g_DirectionalShadowParameter","m_CascadeShadowOverrapParam",96,1) && member("g_CameraParameter","m_ViewMatrix",0,3)){s.edge=sm.BindPoint;s.role=directionalShadow;return s;}
     }
     // Material lighting's diffuse/specular resources are named WITHOUT the .T suffix.
     if(t("g_SamplerOcclusion.T",&s.occ) && t("g_SamplerLightDiffuse",&s.diffuse) && t("g_SamplerLightSpecular",&s.specular) && bind("g_InstanceParameter",D3D_SIT_CBUFFER) && bind("g_MaterialParameter",D3D_SIT_CBUFFER) && bind("g_PbrParameterCommon",D3D_SIT_CBUFFER) && bind("g_CameraParameter",D3D_SIT_CBUFFER,&s.camera)){s.role=materialLighting;return s;}

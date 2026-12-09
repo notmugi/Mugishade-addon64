@@ -154,7 +154,7 @@ enum FieldId {
     step_count_id,
     steps_id,
     step_ticks_id,
-    waves_id, environment_id
+    waves_id, environment_id, fog_direct_hue_id, fog_fill_hue_id
 };
 constexpr Field fields[] = {FLOAT(camera, Header, 4, 0),
                             UINTF(cut, Header, 1),
@@ -207,7 +207,7 @@ constexpr Field fields[] = {FLOAT(camera, Header, 4, 0),
                             UINTF(step_count, Steps, 1),
                             FLOAT(steps, Steps, 4, 7),
                             {"mugi_lw_step_ticks", Steps, 1, 7, true},
-                            FLOAT(waves, Water, 4, 0), {"mugi_xiv_environment",Mirror,3,0,true}};
+                            FLOAT(waves, Water, 4, 0), {"mugi_xiv_environment",Mirror,3,0,true},FLOAT(fog_direct_hue,Mirror,4,0),FLOAT(fog_fill_hue,Mirror,4,0)};
 #undef FLOAT
 #undef UINTF
 constexpr unsigned count = sizeof(fields) / sizeof(*fields);
@@ -383,6 +383,10 @@ inline void decode(unsigned id, Page p, U *d) {
         if ((u(1248) & 1) && finite(1200, 12))
             copy(1200, 12);
         break;
+    case fog_direct_hue_id: case fog_fill_hue_id: {
+        unsigned at=id==fog_direct_hue_id?3988:4000;
+        xyz(at,u(3984)==0x31434c4d && f(at)+f(at+4)+f(at+8)>0); break;
+    }
     case environment_id: { // Mugi namespace only: weather row, indoor, valid
         U value=u(3160);d[0]=(value&511)?(value&511)-1:0;d[1]=(value>>9)&1;d[2]=(value&511)!=0;break;}
     case zone_id:
@@ -552,15 +556,17 @@ inline void decode(unsigned id, Page p, U *d) {
 class Mapping {
     const volatile U *view = nullptr;
     Tick retry = 0;
+    bool extended=false;
 
   public:
+    bool hasRoofBytes() const {return extended;}
     Mapping() = default;
     Mapping(const Mapping &) = delete;
     ~Mapping() { reset(); }
     void reset(Tick until = 0) {
         if (view)
             UnmapViewOfFile(const_cast<const U *>(view));
-        view = nullptr;
+        view = nullptr; extended=false;
         retry = until;
     }
     Page open(Map m, Tick now, bool own = false) {
@@ -573,7 +579,8 @@ class Mapping {
             auto name = own ? ours[m] : names[m];
             if (!name) return {};
             if (auto h = OpenFileMappingW(FILE_MAP_READ, FALSE, name)) {
-                view = static_cast<const U *>(MapViewOfFile(h, FILE_MAP_READ, 0, 0, bytes[m]));
+                if(own&&m==Terrain){view=static_cast<const U *>(MapViewOfFile(h,FILE_MAP_READ,0,0,bytes[m]+65536));extended=view!=nullptr;}
+                if(!view)view = static_cast<const U *>(MapViewOfFile(h, FILE_MAP_READ, 0, 0, bytes[m]));
                 CloseHandle(h);
             }
             if (!view)

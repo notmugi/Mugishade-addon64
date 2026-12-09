@@ -108,12 +108,14 @@ struct LightwardenInputs {
                                                 seq = page.u(region.seq);
                                                 newGrid = validGrid && (!terrain || own!=gridOwn || seq != terrainSeq);
                                                 if (newGrid) {
-                                                    heights.resize(256 * 256 * 2);
-                                                    for (unsigned k = 0; k < heights.size(); k += 2) {
-                                                        auto lo = page.f(64 + 4 * k), hi = page.f(68 + 4 * k);
+                                                    bool roofs=own && mugi[m].hasRoofBytes() && page.u(44)==0x3152464d;
+                                                    heights.resize(256 * 256 * 4);
+                                                    for (unsigned k = 0; k < heights.size(); k += 4) {
+                                                        auto lo = page.f(64 + 2 * k), hi = page.f(68 + 2 * k);
                                                         bool finite = std::isfinite(lo) && std::isfinite(hi);
                                                         heights[k] = finite ? lo : 1;
                                                         heights[k + 1] = finite ? hi : 0;
+                                                        heights[k+2]=roofs?reinterpret_cast<const volatile unsigned char*>(page.words)[524352+k/4]:0;
                                                     }
                                                 }
                                             }
@@ -127,10 +129,10 @@ struct LightwardenInputs {
                     D3D11_TEXTURE2D_DESC d{};
                     d.Width = d.Height = 256;
                     d.ArraySize = d.MipLevels = d.SampleDesc.Count = 1;
-                    d.Format = DXGI_FORMAT_R32G32_FLOAT;
+                    d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
                     d.Usage = D3D11_USAGE_IMMUTABLE;
                     d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                    D3D11_SUBRESOURCE_DATA data{heights.data(), 256 * 8, 0};
+                    D3D11_SUBRESOURCE_DATA data{heights.data(), 256 * 16, 0};
                     ComPtr<ID3D11Texture2D> tex;
                     ComPtr<ID3D11ShaderResourceView> srv;
                     ok = SUCCEEDED(dev->CreateTexture2D(&d, &data, &tex)) &&

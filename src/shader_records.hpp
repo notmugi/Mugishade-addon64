@@ -23,6 +23,12 @@ struct StageMarker {size_t size; uint8_t digest[16]; uint32_t crc; UINT family;}
 static constexpr StageMarker stageMarkers[]={
 #include "stage_trace.inc"
 };
+struct __declspec(uuid("1770fa7c-e17d-4044-9293-a18aa4a1c853")) SpellOriginal {};
+static constexpr uint8_t spellFamilies[]={
+#include "spell_families.inc"
+};
+static_assert(sizeof(spellFamilies)==(std::size(stageMarkers)+3)/4);
+static unsigned spellFamily(size_t id){return (spellFamilies[id/4]>>((id%4)*2))&3u;}
 struct __declspec(uuid("305e54d1-bf73-4f48-96a5-51cfea0fcef9")) SpellModelTag {};
 static constexpr StageMarker spellModels[]={
 #include "spell_models.inc"
@@ -91,7 +97,11 @@ static void pipeline_init(device *d, pipeline_layout, uint32_t count, const pipe
     {
         auto it=std::lower_bound(std::begin(stageMarkers),std::end(stageMarkers),s.code_size,[](const StageMarker &m,size_t n){return m.size<n;});
         for(;it!=std::end(stageMarkers) && it->size==s.code_size;++it) if((stageTrace || it->family==1) && !memcmp(it->digest,bytes+4,16)) {
-            if(sum==it->crc && (!ui || stageTrace)) {UINT id=stageBase+UINT(it-stageMarkers);reinterpret_cast<ID3D11PixelShader *>(p.handle)->SetPrivateData(__uuidof(ShaderTag),sizeof(id),&id);break;}
+            if(sum==it->crc && (!ui || stageTrace)) {UINT id=stageBase+UINT(it-stageMarkers);auto ps=reinterpret_cast<ID3D11PixelShader *>(p.handle);
+                ps->SetPrivateData(__uuidof(ShaderTag),sizeof(id),&id);
+                // Retain only matched bytecode, on the shader object that owns its lifetime.
+                if(it->family==1 && spellFamily(id-stageBase))ps->SetPrivateData(__uuidof(SpellOriginal),UINT(s.code_size),s.code);
+                break;}
         }
     }
 }

@@ -38,6 +38,7 @@ static bool supported(DXGI_FORMAT);
 #include "family_sources.hpp"
 #include "native_visibility.hpp"
 #include "water_trace.hpp"
+#include "mist_sun.hpp"
 struct __declspec(uuid("492c7d67-421f-46bf-9e58-75d66babef09")) Device {
     std::mutex lock;
     effect_runtime *runtime=nullptr;
@@ -46,6 +47,9 @@ struct __declspec(uuid("492c7d67-421f-46bf-9e58-75d66babef09")) Device {
     struct FamilyFrame { ComPtr<ID3D11RenderTargetView> target; ComPtr<ID3D11ShaderResourceView> depth,mistRows; xiv::Surface scene,diffuse,specular; bool preUIMist=false; bool attempted=false,actors=false,reflectionReady=false; } familyFrame;
     Snapshot reflMaterial[3]; LightingCapture reflCamera, mistCamera{true}; CompositeCapture mistWorld;
     SpellCapture spells; SpellFragments fragments; xiv::Surface spellScene; WaterTrace waterTrace; xiv::Surface tracePosition; bool mistThisFrame=false;
+    struct SpellStats { unsigned frames=0, mist=0, secondary=0, bridge=0, actions=0, ps=0, scene=0, vs=0, target=0, kept=0, finished=0, bound=0; } spellStats;
+    ULONGLONG nextSpellReport=0;
+    MistSun sun; bool sunWanted=false;int lastSun=-1;ULONGLONG nextSun=0;
     FamilyTarget familyTarget; bool familyWanted=false;
     Snapshot beforeActors; ComPtr<ID3D11RenderTargetView> actorBatch; bool applyingActors=false;  xiv::Surface activeAO; bool nativeDone=false,nativeCall=false; FrameRoute route; int aoRoute=0;
     struct OpaqueTrace { unsigned draws=0,afterHUD=0,rtW=0,rtH=0,mips=0,samples=0,format=0,view=0,expectedW=0,expectedH=0; unsigned vpCount=0; float vpX=0,vpY=0,vpW=0,vpH=0; const char *reason="no tagged scene composite on immediate context"; } opaqueTrace;
@@ -57,12 +61,12 @@ struct __declspec(uuid("492c7d67-421f-46bf-9e58-75d66babef09")) Device {
     command_list *immediate=nullptr;
     std::array<Snapshot,5> copies;
     std::array<ComPtr<ID3D11ShaderResourceView>,5> seen;
-    void reset() { spellScene={};tracePosition={};mistThisFrame=false;familyFrame={};actorBatch.Reset();applyingActors=false;opaque.Reset();pendingDepth.Reset();sceneColor={};sceneNormal={};characterNormal={};characterZ.Reset();savedCharacterZ.Reset();joinedGeometry=joinedColor=materialReady=false;materialDiffuse={};materialSpecular={};links={};nativeDepth.Reset();activeAO={};nativeDone=nativeCall=false;route={};aoRoute=0;opaqueTrace={}; transitions=previousFamily=0; previousTarget=0; sawLighting=sawLater=false; uiState=0; uiCRC=0; ao.reset(); aoMask=0; status=0; seen={}; }
+    void reset() { sun.reset();spellScene={};tracePosition={};mistThisFrame=false;familyFrame={};actorBatch.Reset();applyingActors=false;opaque.Reset();pendingDepth.Reset();sceneColor={};sceneNormal={};characterNormal={};characterZ.Reset();savedCharacterZ.Reset();joinedGeometry=joinedColor=materialReady=false;materialDiffuse={};materialSpecular={};links={};nativeDepth.Reset();activeAO={};nativeDone=nativeCall=false;route={};aoRoute=0;opaqueTrace={}; transitions=previousFamily=0; previousTarget=0; sawLighting=sawLater=false; uiState=0; uiCRC=0; ao.reset(); aoMask=0; status=0; seen={}; }
 };
 struct __declspec(uuid("f83656b3-4f83-4fbd-a16a-e934bb2974b2")) Runtime {
     ComPtr<ID3D11RenderTargetView> hudSRGB; uint64_t hudResource=0;
     LightwardenInputs lw;
-    effect_technique refl{},mist{}; effect_uniform_variable mistReset{},mistDisplay{}; uint64_t lastMist=0;
+    effect_technique refl{},mist{}; effect_uniform_variable mistReset{},mistDisplay{},sunCount{},sunStrength{}; uint64_t lastMist=0;
     std::vector<effect_uniform_variable> uniforms;
     std::array<ComPtr<ID3D11ShaderResourceView>,5> published;
     std::vector<effect_uniform_variable> aoUniforms;
@@ -162,6 +166,7 @@ static void reload(effect_runtime *r) {
         rt->nativeTech=r->find_technique("MugiXeGTAO.fx","Mugi_NativeVisibility");
         rt->characterTech=r->find_technique("MugiXeGTAO.fx","Mugi_CharacterOpaque");
         rt->preUI=r->find_technique("MugiXeGTAO.fx","Mugi_AO_PreUI");
+        rt->sunCount=r->find_uniform_variable("MugiGroundMist.fx","MugiSunCount");rt->sunStrength=r->find_uniform_variable("MugiGroundMist.fx","MistSunShadow");
         rt->lw.release(r); rt->lw.reset();rt->lw.spellWanted=r->find_texture_variable("MugiGroundMist.fx","MugiMistSpells").handle!=0;
         rt->uniforms.clear(); rt->aoUniforms.clear(); rt->aoTech=r->find_technique("MugiXeGTAO.fx","Mugi_XeGTAO");
         r->enumerate_uniform_variables(nullptr,[&](effect_runtime *,effect_uniform_variable u){
@@ -236,14 +241,16 @@ static bool drawMist(effect_runtime *r,Runtime *rt,command_list *cmd,Device *s,I
     rt->lw.publish(r,cmd);if(!rt->lw.mistAllowed)return false;
     int reset=!rt->lastMist || GetTickCount64()-rt->lastMist>250;
     r->set_uniform_value_int(rt->mistReset,&reset,1);
-    if(rt->lw.spellWanted && !s->route.secondary)s->spellScene=s->sceneColor;
+    if(rt->lw.spellWanted)s->spellScene=s->sceneColor;
     auto ctx=reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native());
     auto key=!reset && s->spellScene.resource?rt->lw.spellKey:SpellCapture::Key{};
     auto emitters=rt->lw.spellWanted?s->fragments.binding(key):nullptr;
+    if(emitters)++s->spellStats.bound;
     if(rt->lw.spellWanted && !emitters)emitters=s->spells.binding(ctx); // explicit inactive texture
     if(rt->lw.spellWanted && !emitters)return false;
-    const char *names[]={"MUGI_MIST_SPELLS","MUGI_MIST_CAMERA","MUGI_MIST_NORMAL","MUGI_MIST_PRE","MUGI_MIST_NOW"};
-    ID3D11ShaderResourceView *views[]={emitters,rows,s->ao.compositeNormal.Get(),before,target.current.view.Get()};
+    if(rt->sunCount.handle){int count=int(s->sun.count);r->set_uniform_value_int(rt->sunCount,&count,1);}
+    const char *names[]={"MUGI_MIST_SUN_DEPTH","MUGI_MIST_SUN_ROWS","MUGI_MIST_SPELLS","MUGI_MIST_CAMERA","MUGI_MIST_NORMAL","MUGI_MIST_PRE","MUGI_MIST_NOW"};
+    ID3D11ShaderResourceView *views[]={s->sun.atlas.Get(),s->sun.count?s->sun.rows.Get():nullptr,emitters,rows,s->ao.compositeNormal.Get(),before,target.current.view.Get()};
     for(size_t i=0;i<std::size(views);++i)r->update_texture_bindings(names[i],{(uint64_t)views[i]},{});
     dispatchProbe=rt->earlyProbes.at(rt->mist.handle);expectedFamily=rt->mist.handle;familyRendered=false;
     if(rt->mistDisplay.handle)r->set_uniform_value_int(rt->mistDisplay,output.handle?1:0);
@@ -394,6 +401,7 @@ template<class Replay> static bool capture(command_list *cmd,Replay replay) {
     auto touchesFamily=[&]{auto &f=s->familyFrame;return f.actors && f.target && xiv::usesScene(ctx,f.scene.resource.Get(),false);};
     if(!ps){guard.unlock();finishActors(cmd);guard.lock();if(touchesFamily()){guard.unlock();finishFamily(cmd);}return false;}
     if(FAILED(ps->GetPrivateData(__uuidof(xiv::Signature),&sigSize,&sig)) || sigSize!=sizeof sig)sig={};
+    if(sig.role==xiv::directionalShadow && s->sunWanted && !s->route.hudSeen){UINT w,h;s->runtime->get_screenshot_width_and_height(&w,&h);s->sun.capture(ctx,sig,w,h);}
     bool tagged=SUCCEEDED(ps->GetPrivateData(__uuidof(ShaderTag),&sz,&index)) && sz==sizeof index;
     UINT uiCRC=0;bool uiMatch=tagged && index>=uiBase && index<stageBase;
     if(uiMatch)uiCRC=uiShaders[index-uiBase].crc;
@@ -416,13 +424,19 @@ template<class Replay> static bool capture(command_list *cmd,Replay replay) {
         }
     }
     if(s->actorBatch){guard.unlock();finishActors(cmd);guard.lock();}
-    if((s->mistThisFrame || ((ff.target || ff.preUIMist) && ff.mistRows)) && s->spellScene.resource && !s->route.hudSeen && !s->route.secondary && tagged && index>=stageBase && index-stageBase<std::size(stageMarkers) && stageMarkers[index-stageBase].family==1){
+    // A command list elsewhere in the frame does not invalidate these private
+    // moments. Only inspect immediate draws, with live PS/VS, camera, scene RTV,
+    // viewport and blend checks. Keep the stricter HUD/preset routing unchanged.
+    bool effectPS=tagged && index>=stageBase && index-stageBase<std::size(stageMarkers) && stageMarkers[index-stageBase].family==1;
+    if(effectPS)++s->spellStats.ps;
+    if((s->mistThisFrame || ((ff.target || ff.preUIMist) && ff.mistRows)) && s->spellScene.resource && !s->route.hudSeen && effectPS){
+        ++s->spellStats.scene;
         ComPtr<ID3D11VertexShader> vs;ctx->VSGetShader(&vs,nullptr,nullptr);UINT marker=0,bytes=sizeof marker;
         if(vs && SUCCEEDED(vs->GetPrivateData(__uuidof(SpellModelTag),&bytes,&marker)) && bytes==sizeof marker && marker>=1 && marker<=3){
-            auto &lw=state<Runtime>(s->runtime)->lw;ComPtr<ID3D11RenderTargetView> rt;ctx->OMGetRenderTargets(1,&rt,nullptr);
+            ++s->spellStats.vs;auto &lw=state<Runtime>(s->runtime)->lw;ComPtr<ID3D11RenderTargetView> rt;ctx->OMGetRenderTargets(1,&rt,nullptr);
             UINT w,h,n;D3D11_VIEWPORT vp{};const char *why=nullptr;s->runtime->get_screenshot_width_and_height(&w,&h);
-            if(sceneRT0(rt.Get(),w,h) && LightingCapture::unconditional(ctx) && s->spellScene.same(xiv::rtv(rt.Get())) && sceneCoverage(ctx,w,h,vp,n,why) && n==1 && vp.MinDepth==0 && vp.MaxDepth==1 &&
-               s->fragments.capture(ctx,ps.Get(),index-stageBase,marker,w,h,s->mistCamera.cameraRows(),lw.spellKey,replay))return true;
+            if(sceneRT0(rt.Get(),w,h) && LightingCapture::unconditional(ctx) && s->spellScene.same(xiv::rtv(rt.Get())) && sceneCoverage(ctx,w,h,vp,n,why) && n==1 && vp.MinDepth==0 && vp.MaxDepth==1){++s->spellStats.target;
+               if(s->fragments.capture(ctx,ps.Get(),index-stageBase,marker,w,h,s->mistCamera.cameraRows(),lw.spellKey,replay)){++s->spellStats.kept;return true;}}
         }
     }
     if(s->waterTrace.frames && !uiMatch && !s->route.hudSeen && !s->route.secondary && sig.role==xiv::unknown)s->waterTrace.observe(ctx,s->tracePosition,ff.diffuse,ff.specular,ff.scene,s->route.familyRan,s->mistThisFrame);
@@ -474,7 +488,7 @@ template<class Replay> static bool capture(command_list *cmd,Replay replay) {
                 // Capture the joined family camera from its own world draw.
                 if(seedFamily && rt->mist.handle && std::find(rt->plan.early.begin(),rt->plan.early.end(),rt->mist.handle)!=rt->plan.early.end() &&
                    r->get_effects_state() && r->get_technique_state(rt->mist) && s->mistCamera.copyCamera(ctx,sig.camera,sig.view,sig.inverse,tagged && index<std::size(layouts) && CompositeCapture::layoutFor(layouts[index])))
-                    {ff.mistRows=s->mistCamera.cameraRows();if(!s->route.secondary && rt->lw.spellWanted){rt->lw.publish(r,cmd);if(rt->lw.mistAllowed)s->spellScene=ff.scene;}}
+                    {ff.mistRows=s->mistCamera.cameraRows();if(rt->lw.spellWanted){rt->lw.publish(r,cmd);if(rt->lw.mistAllowed)s->spellScene=ff.scene;}}
                 if(seedFamily && s->waterTrace.frames && tagged && index<std::size(layouts))if(auto l=CompositeCapture::layoutFor(layouts[index]))s->tracePosition=xiv::psSurface(ctx,l->depth);
                 // Snapshot the exact background draw being replayed below. The generic raw
                 // inspector runs later in this callback and need not represent this view.
@@ -720,9 +734,16 @@ static void end_frame(effect_runtime *r) {
             if(stageTrace && s->aoWanted && rt->lastAO!=s->aoRoute){static const char *const names[]={"no supported opaque boundary","inputs unavailable or effect permutation pending","DEPTH unavailable","base+decal passes finished on opaque composite","native lighting: private red visibility produced at linked AO consumer","Stock XeGTAO RGB/Debug applied to completed opaque character color"};log::message(log::level::info,names[s->aoRoute]);rt->lastAO=s->aoRoute;}
             s->aoWanted=rt->aoTech.handle && r->get_technique_state(rt->aoTech) && !rt->aoUniforms.empty();
         }
-        bool validSpell=rt && rt->owns && s->runtimes==1 && s->mistThisFrame && !s->route.secondary;
+        bool validSpell=rt && rt->owns && s->runtimes==1 && s->mistThisFrame;
         if(rt && rt->lw.spellWanted && s->immediate){auto ctx=reinterpret_cast<ID3D11DeviceContext*>(s->immediate->get_native());auto &fx=s->fragments;
             fx.finish(ctx,validSpell?rt->lw.spellKey:SpellCapture::Key{},rt->lw.spellFilter,rt->lw.spellPlayer,rt->lw.actionCount,rt->lw.actionEnds);}
+        if(stageTrace && rt && rt->owns && rt->mist.handle && r->get_technique_state(rt->mist)){
+            auto &a=s->spellStats;++a.frames;a.mist+=s->mistThisFrame;a.secondary+=s->route.secondary;a.bridge+=rt->lw.spellKey.zone!=0;a.actions+=rt->lw.actionCount!=0;
+            a.finished+=validSpell && s->fragments.binding(rt->lw.spellKey)!=nullptr;
+            const auto now=GetTickCount64();if(now>=s->nextSpellReport){char line[480];snprintf(line,sizeof line,"Ability wake: frames=%u mist=%u secondary=%u requested=%d bridge=%u actionFrames=%u | matchedPS=%u sceneEligible=%u matchedVS=%u targetOK=%u capturedDraws=%u reducedFrames=%u boundFrames=%u lastCaptureReject=%s",a.frames,a.mist,a.secondary,rt->lw.spellWanted,a.bridge,a.actions,a.ps,a.scene,a.vs,a.target,a.kept,a.finished,a.bound,s->fragments.rejectReason);log::message(log::level::info,line);s->nextSpellReport=now+5000;a={};s->fragments.rejectReason="none";}
+        }
+        float sunStrength=0;s->sunWanted=rt && rt->owns && rt->sunCount.handle && rt->sunStrength.handle && rt->mist.handle && r->get_technique_state(rt->mist) && r->get_effects_state();if(s->sunWanted){r->get_uniform_value_float(rt->sunStrength,&sunStrength,1);s->sunWanted=sunStrength>0;}
+        if(s->sunWanted && s->mistThisFrame && s->lastSun!=int(s->sun.count) && GetTickCount64()>=s->nextSun){char txt[160];snprintf(txt,sizeof txt,"Ground mist sun: %u directional draws, %u atlas records this frame",s->sun.observed,s->sun.count);log::message(log::level::info,txt);s->lastSun=int(s->sun.count);s->nextSun=GetTickCount64()+5000;}
         s->waterTrace.finish();
         if(stageTrace && s->sawLighting && s->sawLater && s->tracedFrames<16) ++s->tracedFrames;
         s->reset();
