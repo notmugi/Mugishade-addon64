@@ -1,2 +1,4 @@
 /build/
 /dist/
+*.spell-cache
+__pycache__/

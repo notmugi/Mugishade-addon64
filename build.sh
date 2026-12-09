@@ -9,7 +9,7 @@ mkdir -p build dist
 work=$(mktemp -d "$PWD/build/work.XXXXXXXX"); trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" TMP="$work" TEMP="$work"
 # This list and order are shared with the original resident shader-tag producer.
-contract=$(cat src/{module_api.hpp,module_events.inc,shader_records.hpp,xiv_semantics.hpp,ui_semantics.hpp,mapping.inc,lighting.inc,ui.inc,ao_groups.inc,opaque_passes.inc,stage_trace.inc} third_party/reshade/{reshade_api_device,reshade_api_format,reshade_api,reshade_api_pipeline,reshade_api_resource,reshade_events,reshade,reshade_overlay}.hpp | sha256sum | cut -d' ' -f1)
+contract=$(cat src/{module_api.hpp,module_events.inc,shader_records.hpp,xiv_semantics.hpp,ui_semantics.hpp,mapping.inc,lighting.inc,ui.inc,ao_groups.inc,opaque_passes.inc,stage_trace.inc,spell_models.inc} third_party/reshade/{reshade_api_device,reshade_api_format,reshade_api,reshade_api_pipeline,reshade_api_resource,reshade_events,reshade,reshade_overlay}.hpp | sha256sum | cut -d' ' -f1)
 build=$(cat src/provider.cpp src/*.hpp src/*.inc third_party/SHA256SUMS | sha256sum | cut -c1-12)
 printf '#define MUGI_CONTRACT "%s"\n#define MUGI_BUILD "%s"\n' "$contract" "$build" > "$work/mugi_build.hpp"
 cc=(clang-cl --target=x86_64-pc-windows-msvc /nologo /c /std:c++17 /EHsc /O2 /MT /DNOMINMAX /Brepro

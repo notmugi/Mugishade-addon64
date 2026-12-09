@@ -17,7 +17,8 @@ struct LightwardenInputs {
     Tick unusedSince[4]{};
     bool pending = true, mistAllowed = false;
     static constexpr const char *terrainName = "MUGI_LW_TERRAIN";
-    bool terrainWanted = false;
+    bool terrainWanted = false, spellWanted=false;
+    SpellCapture::Key spellKey{}; SpellCapture::Filter spellFilter{};float spellPlayer[4]{}, actionEnds[16][4]{};U actionCount=0;
     U terrainSeq = 0;
     std::vector<float> heights;
     ComPtr<ID3D11ShaderResourceView> terrain;
@@ -37,7 +38,7 @@ struct LightwardenInputs {
         for (auto &t : unusedSince)
             t = 0;
         std::fill_n(live,lw_bridge::Groups,false);pending = true; mistAllowed = false;
-        terrainWanted = false;
+        terrainWanted = spellWanted = false;spellKey={};spellFilter={};
     }
     void subscribe(effect_runtime *r, effect_uniform_variable u, const char *name) {
         using namespace lw_bridge;
@@ -67,14 +68,14 @@ struct LightwardenInputs {
         using namespace lw_bridge;
         if (!pending)
             return;
-        pending = false; mistAllowed = false;
+        pending = false; mistAllowed = false;spellKey={};spellFilter={};std::fill_n(spellPlayer,4,0.f);actionCount=0;
         bool wanted[4]{}, alive[4]{};
-        const auto now = GetTickCount64();
+        auto now = GetTickCount64();
         for (unsigned j = 0; j < Groups; ++j) {
             auto g = lw_bridge::Group(j);
             auto &v = inputs[j];
             bool grid = g == Ground && terrainWanted;
-            if (v.empty() && !grid)
+            if (v.empty() && !grid && !(spellWanted && (g==Mirror || g==Surface || g==Scenery || g==Fluid)))
                 continue;
             auto &region = regions[j];
             auto m = region.map;
@@ -82,14 +83,22 @@ struct LightwardenInputs {
             bool own = g==Header || g==Fog || g==Surface || g==Mirror || g==Fluid || g==Ground || g==Caps || g==Scenery || g==Shadow || g==GiLights;
             auto page = own ? mugi[m].open(m,now,true) : Page{};
             auto tickAt=g==Caps?48:g==Scenery?168:region.tick;
-            own = page.words && page.u(region.magicAt)==region.magic && page.u(region.versionAt)==region.version && page.tick(tickAt) && page.tick(tickAt)<=now && now-page.tick(tickAt)<=(grid?2500:1000);
-            if (!own) { if(page.words && (!page.u(0) || now-page.tick(tickAt)>2500)) mugi[m].reset(now+500); page=maps[m].open(m,now); }
+            const Tick stamp=page.words?page.tick(tickAt):0;now=GetTickCount64();
+            own = page.words && page.u(region.magicAt)==region.magic && page.u(region.versionAt)==region.version && stamp && stamp<=now && now-stamp<=(grid?2500:1000);
+            if (!own) { if(page.words && (!page.u(0) || (now>=stamp && now-stamp>2500))) mugi[m].reset(now+500); page=maps[m].open(m,now); }
             U seq = 0;
             bool newGrid = false, validGrid = false, mist = false;
             bool ok = page.words && sample(
                                         page, g, now, progress[j], [&] { return page.u(region.seq); },
                                         [&] {
                                             if (g == Mirror && own) mist = mistConditions(page.u(3160));
+                                            if(spellWanted && own){
+                                                if(g==Surface)spellKey.cut=page.u(1264);
+                                                if(g==Mirror)spellKey.zone=page.u(3156);
+                                                if(g==Fluid){U bits[4];decode(fluid_player_id,page,bits);memcpy(spellPlayer,bits,sizeof bits);actionCount=0;
+                                                    auto n=page.u(3836);if(page.u(3832)==0x31584641 && n<=8){for(U i=0;i<n;++i){bool finite=true;for(U j=0;j<2;j++)for(U a=0;a<3;a++){float v=page.f(3840+32*i+16*j+4*a);finite &= std::isfinite(v)&&std::abs(v)<1e6f;actionEnds[2*actionCount+j][a]=v;}if(finite)++actionCount;}}}
+                                                if(g==Scenery){U bits[128];decode(spheres_id,page,bits);memcpy(spellFilter.spheres,bits,sizeof bits);}
+                                            }
                                             for (auto &in : v)
                                                 if(in.id==environment_id && !own)std::fill(in.bits.begin(),in.bits.end(),0u);else decode(in.id, page, in.bits.data());
                                             if (grid) {
@@ -138,6 +147,7 @@ struct LightwardenInputs {
             for (auto &in : v) {
                 if (!ok)
                     std::fill(in.bits.begin(), in.bits.end(), 0u);
+
                 if (!in.floats.empty())
                     memcpy(in.floats.data(), in.bits.data(), in.bits.size() * 4);
                 for (auto h : in.handles) {
@@ -148,6 +158,7 @@ struct LightwardenInputs {
                 }
             }
         }
+        if(!live[Fluid] || !fromMugi[Fluid] || !(spellPlayer[3]>0) || !live[Mirror] || !fromMugi[Mirror] || !live[Surface] || !fromMugi[Surface] || !live[Scenery] || !fromMugi[Scenery])spellKey={};
         for (unsigned m = 0; m < 4; ++m)
             if (wanted[m]) {
                 if (alive[m])

@@ -54,7 +54,10 @@ public:
         rec->CSSetShader(cs.Get(),nullptr,0);
         rec->Dispatch((w+7)/8,(h+7)/8,1);
     }
-    // LightingCapture owns frame validity: never publish depth() unless its
-    // completed capture was composite and has status 1 for the current frame.
+    // Allocation may survive frames; use only after a successful same-draw capture.
     ID3D11ShaderResourceView *depth() const { return output.Get(); }
 };
+// Both the bound window and the underlying allocation must contain all 22 rows.
+static_assert(CompositeCapture::fitsProjection(16,32,38*16) &&
+              !CompositeCapture::fitsProjection(16,32,37*16) &&
+              !CompositeCapture::fitsProjection(0,21,4096*16));

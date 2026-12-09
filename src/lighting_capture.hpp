@@ -5,10 +5,14 @@
 #include <wrl/client.h>
 #include <cstdint>
 #include <utility>
+#include "composite_capture.hpp"
 
 struct LightingCapture {
+    LightingCapture() = default;
+    explicit LightingCapture(bool includeOrigin) : includeOrigin(includeOrigin) {}
     int status = 0;
 private:
+    bool includeOrigin=false; // fixed per recorder: shader, UAV and texture width must agree
     friend struct SceneJoin; // same recorder for the two-draw depth/camera + normal path
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     using SRV = ID3D11ShaderResourceView;
@@ -84,10 +88,13 @@ private:
             0x00000001,0x070000a4,0x0011e0f2,0x00000000,0x00100046,0x00000001,0x00100e46,0x00000000,
             0x0100003e,
         };
-        if (!cs && FAILED(dev->CreateComputeShader(code,sizeof(code),nullptr,&cs))) return false;
+        static constexpr uint32_t mistCode[]={
+#include "mist_camera.inc"
+        };
+        if (!cs && FAILED(dev->CreateComputeShader(includeOrigin?mistCode:code,includeOrigin?sizeof(mistCode):sizeof(code),nullptr,&cs))) return false;
         if (!recorder && FAILED(dev->CreateDeferredContext(0,&recorder))) return false;
         auto f=DXGI_FORMAT_R32G32B32A32_FLOAT;
-        if (!images[2].ensure(dev,7,1,f,f,D3D11_BIND_UNORDERED_ACCESS)) return false;
+        if (!images[2].ensure(dev,includeOrigin?9:7,1,f,f,D3D11_BIND_UNORDERED_ACCESS)) return false;
         if (!cameraUAV && FAILED(dev->CreateUnorderedAccessView(images[2].tex.Get(),nullptr,&cameraUAV))) return false;
         if (indices && indexV==v && indexP==p) return true;
         UINT rows[]={v,p,0,0}; D3D11_SUBRESOURCE_DATA data{}; data.pSysMem=rows;
@@ -139,7 +146,7 @@ private:
         // Typeless depth storage + original typed SRV, never a partially typed texture.
         return images[i].ensure(dev,t.Width,t.Height,t.Format,v.Format);
     }
-    bool snapshotCamera(ID3D11DeviceContext *ctx,ID3D11Device *dev,const Inputs &in,ID3D11Texture2D *depthSrc,ID3D11Texture2D *normalSrc=nullptr) {
+    bool snapshotCamera(ID3D11DeviceContext *ctx,ID3D11Device *dev,const Inputs &in,ID3D11Texture2D *depthSrc,ID3D11Texture2D *normalSrc=nullptr,CompositeCapture *project=nullptr,SRV *position=nullptr,bool pinnedCommon=false) {
         if (!prepareCamera(dev,in.view,in.proj)) return false;
         Ptr<ID3D11DeviceContext1> rec1;
         if (in.first && FAILED(recorder.As(&rec1))) return false;
@@ -149,9 +156,15 @@ private:
         // a base D3D11 binding is sufficient even for a shorter PS window.
         if (in.first) rec1->CSSetConstantBuffers1(0,1,in.cb.GetAddressOf(),&in.first,&in.count);
         else recorder->CSSetConstantBuffers(0,1,in.cb.GetAddressOf());
+        if(includeOrigin && pinnedCommon){Inputs common;cameraBinding(ctx,0,common);D3D11_BUFFER_DESC b{};if(common.cb)common.cb->GetDesc(&b);
+            if(common.cb && !(b.MiscFlags&restricted) && fits(common.first,common.count,b.ByteWidth,3,1)){
+                if(!common.first)recorder->CSSetConstantBuffers(2,1,common.cb.GetAddressOf());
+                else if(SUCCEEDED(recorder.As(&rec1)))rec1->CSSetConstantBuffers1(2,1,common.cb.GetAddressOf(),&common.first,&common.count);
+            }} // null b2 reads zero: only the spell source fails closed
         recorder->CSSetConstantBuffers(1,1,indices.GetAddressOf());
         recorder->CSSetUnorderedAccessViews(0,1,cameraUAV.GetAddressOf(),nullptr);
         recorder->CSSetShader(cs.Get(),nullptr,0); recorder->Dispatch(1,1,1);
+        if(project)project->record(recorder.Get(),position);
         Ptr<ID3D11CommandList> list;
         if (FAILED(recorder->FinishCommandList(FALSE,&list))) { recorder.Reset(); return false; }
         // Private recorder starts/ends at defaults. TRUE restores all game context state,
@@ -185,10 +198,28 @@ public:
         Ptr<ID3D11Device> dev;ctx->GetDevice(&dev);if(!images[1].ensure(dev.Get(),w,h,storage,typed))return nullptr;
         ctx->CopyResource(images[1].tex.Get(),t.Get());return images[1].srv.Get();
     }
-    bool copyCamera(ID3D11DeviceContext *ctx,UINT slot,UINT viewBytes=0,UINT invBytes=224) {
+    bool copyCamera(ID3D11DeviceContext *ctx,UINT slot,UINT viewBytes=0,UINT invBytes=224,bool pinnedCommon=false) {
         if((viewBytes|invBytes)&15)return false;Inputs in; in.view=viewBytes/16; in.proj=invBytes/16; cameraBinding(ctx,slot,in);
         if (!validCamera(in)) return false;
-        Ptr<ID3D11Device> dev; ctx->GetDevice(&dev); return snapshotCamera(ctx,dev.Get(),in,nullptr);
+        Ptr<ID3D11Device> dev; ctx->GetDevice(&dev); return snapshotCamera(ctx,dev.Get(),in,nullptr,nullptr,nullptr,nullptr,pinnedCommon);
+    }
+    // Only for CompositeCapture::layoutFor's pinned PS. Success means both outputs
+    // were written from THIS draw and the same validated PS camera window.
+    const char *copyMistWorld(ID3D11DeviceContext *ctx,const LightingLayout &l,UINT w,UINT h,CompositeCapture &project){
+        Ptr<SRV> pos;ctx->PSGetShaderResources(l.depth,1,&pos);
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};if(pos)pos->GetDesc(&v);
+        if(v.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || v.Texture2D.MostDetailedMip || !CompositeCapture::positionFormat(v.Format))return "position SRV/view format";
+        Ptr<ID3D11Resource> res;pos->GetResource(&res);Ptr<ID3D11Texture2D> tex;D3D11_TEXTURE2D_DESC d{};
+        if(FAILED(res.As(&tex)))return "position layout";
+        tex->GetDesc(&d);
+        if(d.Width!=w || d.Height!=h || d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 || d.SampleDesc.Quality || (d.MiscFlags&restricted))return "position layout";
+        Inputs in;in.view=l.viewOffset/16;in.proj=l.invProjOffset/16;cameraBinding(ctx,l.camera,in);
+        if(!validCamera(in))return "camera range";
+        D3D11_BUFFER_DESC b;in.cb->GetDesc(&b);
+        if(!CompositeCapture::fitsProjection(in.first,in.count,b.ByteWidth))return "projection range";
+        Ptr<ID3D11Device> dev;ctx->GetDevice(&dev);
+        if(!project.prepare(dev.Get(),w,h) || !snapshotCamera(ctx,dev.Get(),in,nullptr,nullptr,&project,pos.Get(),true))return "depth/camera recorder";
+        return nullptr;
     }
     SRV *cameraRows() const { return images[2].srv.Get(); }
     void capture(ID3D11DeviceContext *ctx, const LightingLayout &l) {

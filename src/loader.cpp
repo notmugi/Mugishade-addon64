@@ -114,7 +114,10 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE mod,HMODULE rs){
     // registered entry pointing at an unloaded add-on).
     auto gui=reinterpret_cast<const imgui_function_table *(*)(uint32_t)>(GetProcAddress(rs,"ReShadeGetImGuiFunctionTable"));
     if(!gui || !gui(IMGUI_VERSION_NUM) || !register_addon(mod,rs))return false;
-    wchar_t opt[2]{};hotReload=GetEnvironmentVariableW(L"MUGISHADE_HOT_RELOAD",opt,2)==1 && opt[0]==L'1';
+    wchar_t opt[2]{};DWORD len=GetEnvironmentVariableW(L"MUGISHADE_HOT_RELOAD",opt,2);
+    if(len)hotReload=len==1 && opt[0]==L'1';
+    else {wchar_t file[32768];DWORD n=GetModuleFileNameW(mod,file,DWORD(std::size(file)));
+        if(n && n<std::size(file)){std::wstring flag(file,n);flag+=L".hotreload";auto attr=GetFileAttributesW(flag.c_str());hotReload=attr!=INVALID_FILE_ATTRIBUTES && !(attr&FILE_ATTRIBUTE_DIRECTORY);}}
     resident=mod;host=rs;readTraceOption();if(!activate(nullptr) && !hotReload){unregister_addon(mod,rs);return false;}
     register_event<addon_event::init_device>(deviceInit);register_event<addon_event::destroy_device>(deviceDestroy);
     register_event<addon_event::init_effect_runtime>(runtimeInit);register_event<addon_event::destroy_effect_runtime>(runtimeDestroy);
