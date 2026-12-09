@@ -291,11 +291,11 @@ static void drawLate(effect_runtime *r,Runtime *rt,command_list *cmd,ID3D11Rende
     auto ctx=reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native());inPreUI=r;stackCall=true;
         preserveCBWindows(ctx,[&]{resource_view dest{reinterpret_cast<uint64_t>(target)},gamma{reinterpret_cast<uint64_t>(srgb)};
             auto s=state<Device>(r->get_device());auto &f=s->familyFrame;
-            if(f.preUIMist && !s->mistThisFrame && (s->route.hudSeen || s->route.noHUD) && r->get_effects_state()){
+            if(f.preUIMist && !s->mistThisFrame && (s->route.hudClaimed || s->route.noHUD) && r->get_effects_state()){
                 f.preUIMist=false;familyCall=true;privateDepth={(uint64_t)f.depth.Get()};
                 s->mistThisFrame=drawMist(r,rt,cmd,s,f.mistRows.Get(),s->familyTarget.before.view.Get(),dest,gamma);
                 familyCall=false;privateDepth={};expectedFamily=0;dispatchProbe={};
-                rt->lastMist=s->mistThisFrame?GetTickCount64():0;if(s->mistThisFrame)rt->familyResult=s->route.hudSeen?9:10;
+                rt->lastMist=s->mistThisFrame?GetTickCount64():0;if(s->mistThisFrame)rt->familyResult=s->route.hudClaimed?9:10;
             }
             if(rt->plan.split)postFamily(r,rt,cmd,dest,gamma);
             else if(std::any_of(rt->strictAO.begin(),rt->strictAO.end(),[&](auto t){return r->get_technique_state(t);})){
@@ -397,7 +397,7 @@ template<class Replay> static bool capture(command_list *cmd,Replay replay) {
     bool tagged=SUCCEEDED(ps->GetPrivateData(__uuidof(ShaderTag),&sz,&index)) && sz==sizeof index;
     UINT uiCRC=0;bool uiMatch=tagged && index>=uiBase && index<stageBase;
     if(uiMatch)uiCRC=uiShaders[index-uiBase].crc;
-    else if(!s->route.hudSeen && !tagged && sig.role==xiv::unknown){UINT size=sizeof uiCRC;
+    else if(s->route.seekingHUD() && !tagged && sig.role==xiv::unknown){UINT size=sizeof uiCRC;
         if(SUCCEEDED(ps->GetPrivateData(__uuidof(xiv::UiStage),&size,&uiCRC))){ComPtr<ID3D11VertexShader> vs;ctx->VSGetShader(&vs,nullptr,nullptr);UINT marker=0;uiMatch=vs && SUCCEEDED(vs->GetPrivateData(__uuidof(xiv::UiStage),&size,&marker)) && marker==1;}}
     auto &ff=s->familyFrame;
     if(ff.target){ComPtr<ID3D11RenderTargetView> t;ctx->OMGetRenderTargets(1,&t,nullptr);
@@ -562,7 +562,7 @@ template<class Replay> static bool capture(command_list *cmd,Replay replay) {
     if(uiMatch) {
         s->familyFrame.target.Reset();s->opaque.Reset(); // HUD is never an AO target or catch-up point.
         auto r=s->runtime;
-        if(!r || !s->route.firstHUD())return false;
+        if(!r || !s->route.observeHUD())return false;
         auto rt=state<Runtime>(r);if(!rt || !rt->owns)return false;
         s->uiCRC=uiCRC;
         ComPtr<ID3D11RenderTargetView> target;ctx->OMGetRenderTargets(1,&target,nullptr);
@@ -572,6 +572,7 @@ template<class Replay> static bool capture(command_list *cmd,Replay replay) {
         if(v.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || v.Texture2D.MipSlice || (v.Format!=DXGI_FORMAT_R8G8B8A8_UNORM && v.Format!=DXGI_FORMAT_B8G8R8A8_UNORM)){s->uiState=2;return false;}
         if(rt->hudResource!=reinterpret_cast<uint64_t>(image.Get()) || !rt->hudSRGB){ComPtr<ID3D11Device> dev;ctx->GetDevice(&dev);
             if(!lateViews(dev.Get(),image.Get(),v.Format,target,rt->hudSRGB)){s->uiState=2;return false;}rt->hudResource=reinterpret_cast<uint64_t>(image.Get());}
+        if(!s->route.claimVisibleHUD())return false;
         auto srgb=rt->hudSRGB;s->uiState=3;guard.unlock();drawLate(r,rt,cmd,target.Get(),srgb.Get());
         return false; // let the original HUD draw follow the effect
     }
